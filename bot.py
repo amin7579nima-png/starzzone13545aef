@@ -1,45 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-StarZone — Telegram shop bot
-=========================================================================
-Single-file bot built with aiogram 3.x + SQLite (stdlib sqlite3).
-
-What this is:
-  * A clean-room re-implementation of everything a normal user can SEE in
-    @Starzify_Bot: forced-join gate, welcome text, the stretched (kashida)
-    reply keyboard, the coloured inline product menu, Stars / Premium /
-    crypto / gifts / reactions / boost shops, wallet top-up, account,
-    challenges (dice & bowling), referral system, support & order tracking,
-    plus a compact but functional admin panel.
-  * Supplier / payment backends are TODO stubs (see deliver_order() and the
-    "Payment Check" handler). Only visible behaviour is replicated.
-
-Coloured buttons (Bot API 9.x):
-  Telegram inline/reply buttons support `style`:
-      "success" -> green, "primary" -> blue/teal, "danger" -> red.
-  There is NO brown style in the Bot API. In the original bot the brown
-  buttons are the Back / secondary / cancel buttons, so in this replica:
-
-      COLOR_MAP = {
-          "green": "success",   # buy / confirm rows in the original
-          "blue":  "primary",   # teal/blue service rows in the original
-          "red":   "danger",    # destructive rows
-          "brown": None,        # back/secondary -> default (no style)
-      }
-
-  btn()/kbtn() below pass style= and icon_custom_emoji_id= when the
-  installed aiogram version supports them and silently fall back to plain
-  buttons on older aiogram versions.
-
-Custom (premium) emojis:
-  The original bot decorates many labels with Telegram custom emojis.
-  Their custom_emoji_id values CANNOT be extracted from Telegram Web, so
-  CUSTOM_EMOJI_IDS ships EMPTY (all None) and the labels keep their standard
-  emoji prefixes. To use the real premium emojis: open your own bot, send
-  yourself a message containing each premium emoji, read its
-  custom_emoji_id (e.g. via a debug handler printing message.entities),
-  paste the IDs into CUSTOM_EMOJI_IDS and the buttons will render them via
-  icon_custom_emoji_id automatically.
+StarZone — Telegram shop bot (aiogram 3.x + SQLite).
 """
 
 import asyncio
@@ -92,9 +53,9 @@ ADMIN_IDS = {
 # Forced-join channels (also editable in the settings table / admin panel).
 REQUIRED_CHANNELS = [
     c.strip() for c in os.environ.get(
-        "REQUIRED_CHANNELS", "@StarziFy,@StarziFyReport").split(",") if c.strip()
+        "REQUIRED_CHANNELS", "@Starzone_ir,@Ertbat_Starzone").split(",") if c.strip()
 ]
-SUPPORT_USERNAME = os.environ.get("SUPPORT_USERNAME", "@StarziFYHelp")
+SUPPORT_USERNAME = os.environ.get("SUPPORT_USERNAME", "@starzone_admin")
 DB_PATH = os.environ.get("DB_PATH", os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "bot.db"))
 
@@ -119,11 +80,10 @@ CUSTOM_EMOJI_IDS = {
     "check": None,       # magnifier on «بررسی عضویت»
 }
 
-# Colour mapping observed in the original bot (see module docstring).
 STYLE_SUCCESS = "success"   # green  — buy / confirm
 STYLE_PRIMARY = "primary"   # blue/teal — service rows
 STYLE_DANGER = "danger"     # red
-STYLE_DEFAULT = None        # brown in the original = back/secondary (no style)
+STYLE_DEFAULT = None
 
 
 def btn(text, callback_data=None, *, style=None, emoji_key=None, url=None):
@@ -167,7 +127,7 @@ def ikb(rows):
 
 
 def fmt(n) -> str:
-    """1234567 -> '1,234,567' (the original formats Toman with commas)."""
+    """1234567 -> '1,234,567'."""
     try:
         n = float(n)
     except (TypeError, ValueError):
@@ -197,13 +157,15 @@ DEFAULT_SETTINGS = {
     "ton_wallet_activation": "35864",   # fixed price of 0.1 TON wallet activation
     "ton_personal_price": "329354",     # Toman per 1 TON (personal wallet), min 0.1
     "ton_balance_price": "332348",      # Toman per 1 TON (TON balance), min 1
-    "trx_price": "95279",               # Toman per 1 TRX, min 1.5 (+1 TRX fee)
     "dogs_price": "9",                  # Toman per 1 DOGS, min 5000
     "usdt_price": "298870",             # Toman per 1 USDT, min 1
     "wallet_address": "UQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "wallet_memo": "000000",
     "required_channels": ",".join(REQUIRED_CHANNELS),
     "gate_enabled": "1",
+    "miu_price_per_mil": "0",
+    "c2c_card": "",
+    "c2c_owner": "",
 }
 
 
@@ -267,10 +229,21 @@ def init_db() -> None:
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)",
                 (key, value))
-        # Seed discount code observed in the original bot.
+        conn.executescript(
+            "CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " title TEXT, color TEXT);"
+            "CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " cat_id INTEGER, title TEXT, price INTEGER, color TEXT);")
         conn.execute(
-            "INSERT OR IGNORE INTO discount_codes(code,percent,active,owner_id)"
-            " VALUES('WelcomeCode',5,1,0)")
+            "CREATE TABLE IF NOT EXISTS topups(id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " user_id INTEGER, amount INTEGER, ton REAL, status TEXT)")
+        for table in ("categories", "products"):
+            if "active" not in [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN active INTEGER DEFAULT 1")
+        if "method" not in [r[1] for r in conn.execute("PRAGMA table_info(topups)")]:
+            conn.execute("ALTER TABLE topups ADD COLUMN method TEXT DEFAULT 'ton'")
+        if "miu_card" not in [r[1] for r in conn.execute("PRAGMA table_info(users)")]:
+            conn.execute("ALTER TABLE users ADD COLUMN miu_card TEXT DEFAULT ''")
         conn.commit()
 
 
@@ -357,7 +330,7 @@ def add_balance(user_id: int, amount: int, column: str = "balance") -> None:
 
 def new_tracking_code() -> str:
     while True:
-        code = "STF-" + "".join(random.choices("0123456789", k=8))
+        code = "SZ-" + "".join(random.choices("0123456789", k=8))
         with closing(db()) as conn:
             exists = conn.execute(
                 "SELECT 1 FROM orders WHERE tracking_code=?",
@@ -426,9 +399,11 @@ class TopUp(StatesGroup):
     rial_amount = State()
     crypto_amount = State()
     crypto_currency = State()
+    c2c_amount = State()
 
 
 class Account(StatesGroup):
+    miu_card = State()
     card_number = State()
     track_code = State()
 
@@ -464,7 +439,6 @@ WELCOME_TEXT = (
     "⭐️ استارز تلگرام\n"
     "🌟 پرمیوم تلگرام\n"
     "💎 خرید ارز تون ( GRAM)\n"
-    "🪙 خرید ارز ترون ( TRX)\n"
     "🪙 شارژ تون بالانس\n"
     "🎁 گیفتهای استارزی\n"
     "⚡️ بوست تلگرام\n"
@@ -475,8 +449,8 @@ WELCOME_TEXT = (
 GATE_TEXT = (
     "⚠️ برای استفاده از ربات، باید در کانالهای زیر عضو شوید:\n"
     "\n"
-    "📢 @StarziFy\n"
-    "📣 @StarziFyReport"
+    "📢 @Starzone_ir\n"
+    "📣 @Ertbat_Starzone"
 )
 GATE_SUCCESS_POPUP = "✅ عضویت شما با موفقیت تأیید شد!"
 GATE_FAIL_POPUP = "❌ هنوز در همه کانال‌ها عضو نشده‌اید!\nلطفاً ابتدا عضو شوید و دوباره تلاش کنید."
@@ -563,7 +537,6 @@ TOPUP_TEXT = (
     "💳 پرداخت ریالی – پس از واریز ، موجودی شما به سرعت با تایید پشتیبانی شارژ میشود.\n"
     "💰 پرداخت با ارز دیجیتال – پرداختها به صورت آنی و لحظهای انجام میشوند و موجودی شما بلافاصله شارژ میشود.\n"
     "\n"
-    "🎥 آموزش افزایش موجودی: https://t.me/StarziFYHelp/3\n"
     "اگر با نحوه شارژ کیف پول آشنایی ندارید ، روی «آموزش افزایش موجودی» کلیک کنید و ویدیوی آموزشی را مشاهده نمایید.\n"
     "\n"
     "🚀 فرآیند افزایش موجودی ساده ، سریع و امن است و پس از پرداخت میتوانید به راحتی از تمامی خدمات ربات استفاده کنید ✔️"
@@ -583,9 +556,9 @@ VERIFICATION_REQUIRED_TEXT = (
 SUPPORT_TEXT = (
     "🎧 پشتیبانی استارزون 🎧\n"
     "\n"
-    "💬 پشتیبانی آنلاین: @StarziFYHelp\n"
-    "📢 آیدی پشتیبانی دوم: @Starzify_Sup\n"
-    "👥 گروه گفتگو: @StarziFy_Chat\n"
+    "💬 پشتیبانی آنلاین: @starzone_admin\n"
+    "📢 آیدی پشتیبانی دوم: @starzone_admin\n"
+    "👥 گروه گفتگو: @PARADOX_GROUP_IR\n"
     "\n"
     "⏰ پشتیبانی ۲۴ ساعته، حتی در روزهای تعطیل\n"
     "📌 برای پیگیری سفارش، کد رهگیری را برای پشتیبانی ارسال کنید."
@@ -594,10 +567,10 @@ SUPPORT_TEXT = (
 TRUST_TEXT = (
     "🛡 اعتماد و نمادهای استارزون\n"
     "\n"
-    "📢 کانال اصلی و اطلاع‌رسانی: @StarziFy\n"
-    "📣 کانال گزارش سفارش‌ها و رسیدها: @StarziFyReport\n"
-    "👥 گروه گفتگوی کاربران: @StarziFy_Chat\n"
-    "🎧 پشتیبانی: @StarziFYHelp\n"
+    "📢 کانال اصلی و اطلاع‌رسانی: @Starzone_ir\n"
+    "📣 کانال گزارش سفارش‌ها و رسیدها: @Ertbat_Starzone\n"
+    "👥 گروه گفتگوی کاربران: @PARADOX_GROUP_IR\n"
+    "🎧 پشتیبانی: @starzone_admin\n"
     "\n"
     "✅ همه سفارش‌ها به صورت خودکار و آنی تحویل داده می‌شوند و در صورت بروز"
     " مشکل، مبلغ به کیف پول شما بازگردانده می‌شود."
@@ -612,7 +585,7 @@ TRACK_NOT_FOUND = "❌ سفارش با کد پیگیری {code} یافت نشد!
 
 
 def insufficient_text(need: int, have: int) -> str:
-    """Insufficient-balance error, in the original bot's format."""
+    """Insufficient-balance error."""
     return (
         "❌ موجودی کیف پول شما کافی نیست!\n"
         "\n"
@@ -628,7 +601,6 @@ def insufficient_text(need: int, have: int) -> str:
 # Keyboards
 # ---------------------------------------------------------------------------
 # Main REPLY keyboard: exact stretched (kashida ـ) labels, row layout as
-# observed — green row = success, blue rows = primary, red row = danger.
 
 LBL_SHOP = "🛒 خـریـد مـحـصـول"
 LBL_TOPUP = "➕ افـزایـش مـوجـودی"
@@ -660,19 +632,17 @@ def main_reply_kb() -> ReplyKeyboardMarkup:
 
 
 def gate_kb() -> InlineKeyboardMarkup:
-    # As observed in the original: a single green check button; the channel
     # usernames in the gate text itself are tappable links.
     return ikb([[btn("🔍 بررسی عضویت 🔍", "gate:check",
                      style=STYLE_SUCCESS, emoji_key="check")]])
 
 
 def back_kb(callback: str = "nav:shop") -> InlineKeyboardMarkup:
-    # Brown in the original = back/secondary -> default style (no style).
     return ikb([[btn("بــرگـشـت", callback)]])
 
 
 def shop_menu_kb() -> InlineKeyboardMarkup:
-    """Product inline menu: layout and colours exactly as observed."""
+    """Product inline menu: main shop menu."""
     return ikb([
         [btn("سفارش های اخیر من", "acc:orders", style=STYLE_SUCCESS)],
         [btn("استارز", "shop:stars", style=STYLE_PRIMARY, emoji_key="star"),
@@ -681,6 +651,8 @@ def shop_menu_kb() -> InlineKeyboardMarkup:
         [btn("گــیفــت اسـتــارزی", "shop:gifts", style=STYLE_PRIMARY, emoji_key="gift"),
          btn("ریاکـشـن اسـتــارزی", "shop:reactions", style=STYLE_PRIMARY, emoji_key="reaction")],
         [btn("بــوســت تـلـگـرام", "shop:boost", style=STYLE_PRIMARY, emoji_key="boost")],
+        [btn("🐱 میو پوینت", "miu:start", style=STYLE_SUCCESS)],
+        *category_rows(),
         [btn("بــرگـشـت", "nav:main")],
     ])
 
@@ -856,11 +828,11 @@ async def show_shop_menu(message: Message, state: FSMContext):
 
 def support_kb() -> InlineKeyboardMarkup:
     return ikb([
-        [btn("ارتباط غیرمستقیم 📧", url="https://t.me/StarziFYHelp",
+        [btn("ارتباط غیرمستقیم 📧", url="https://t.me/starzone_admin",
              style=STYLE_PRIMARY),
-         btn("ارتباط مستقیم 💬", url="https://t.me/Starzify_Sup",
+         btn("ارتباط مستقیم 💬", url="https://t.me/starzone_admin",
              style=STYLE_PRIMARY)],
-        [btn("گروه استارزون 👥", url="https://t.me/StarziFy_Chat",
+        [btn("گروه استارزون 👥", url="https://t.me/PARADOX_GROUP_IR",
              style=STYLE_SUCCESS)],
         [btn("بــرگـشـت", "nav:main")],
     ])
@@ -968,7 +940,7 @@ async def invoice_code_prompt(call: CallbackQuery, state: FSMContext):
     await state.set_state(Shop.discount_code)
     await call.message.answer(
         "🎟 کد تخفیف خود را ارسال کنید:\n"
-        "📌 مثال: WelcomeCode\n\n"
+        "📌 مثال: OFF10\n\n"
         "برای انصراف /cancel را بزنید.")
 
 
@@ -1063,6 +1035,9 @@ async def invoice_confirm(call: CallbackQuery, state: FSMContext):
         paid_from, data.get("extra", ""))
     await state.clear()
     await call.answer("✅ پرداخت با موفقیت انجام شد.")
+    if data["kind"] in ("miu", "custom"):
+        await manual_order(call, code, data)
+        return
     await call.message.answer(
         "✅ سفارش شما با موفقیت ثبت شد!\n"
         "\n"
@@ -1215,7 +1190,7 @@ async def after_recipient(message_or_call, state: FSMContext, recipient: str):
             qty_label=f"گیفت {data['gift_name']} ({data['gift_stars']} ⭐️)",
             gross=gross)
     elif kind in ("ton_wallet", "ton_personal", "ton_balance",
-                  "trx", "dogs", "usdt"):
+                  "dogs", "usdt"):
         data["gross"] = int(round(data["qty"] * data["unit_price"]))
     elif kind == "reaction":
         unit = price("price_per_star") / 10  # reaction unit price derived, see note
@@ -1287,7 +1262,7 @@ async def premium_pick(call: CallbackQuery, state: FSMContext):
 CRYPTO_INTRO = (
     "🪙 خرید ارز دیجیتال 🪙\n"
     "\n"
-    "💱 خرید آنی تون‌کوین، ترون، داگز و تتر با موجودی کیف پول ریالی شما\n"
+    "💱 خرید آنی تون‌کوین، داگز و تتر با موجودی کیف پول ریالی شما\n"
     "🚀 انتقال خودکار به آدرس کیف پول شما\n"
     "\n"
     "🔻 ارز مورد نظر را انتخاب کنید:"
@@ -1308,8 +1283,7 @@ TON_INTRO = (
 
 def crypto_menu_kb() -> InlineKeyboardMarkup:
     return ikb([
-        [btn("💎 خرید ارز تون", "crypto:ton", style=STYLE_PRIMARY, emoji_key="crypto"),
-         btn("خرید ارز ترون", "crypto:trx", style=STYLE_PRIMARY)],
+        [btn("💎 خرید ارز تون", "crypto:ton", style=STYLE_PRIMARY, emoji_key="crypto")],
         [btn("🐶 خرید ارز داگز", "crypto:dogs", style=STYLE_PRIMARY),
          btn("خرید ارز تتر", "crypto:usdt", style=STYLE_PRIMARY)],
         [btn("بــرگـشـت", "nav:shop")],
@@ -1355,7 +1329,6 @@ async def crypto_calc(call: CallbackQuery, state: FSMContext):
 
 CRYPTO_SPECS = {
     # kind -> (title, unit price setting, min qty, fee note)
-    "trx": ("🔴 ترون (TRX)", "trx_price", 1.5, "➕ کارمزد انتقال: 1 TRX"),
     "dogs": ("🐶 داگز (DOGS)", "dogs_price", 5000, ""),
     "usdt": ("💵 تتر (USDT)", "usdt_price", 1, ""),
     "ton_personal": ("💎 تون‌کوین — کیف پول شخصی", "ton_personal_price", 0.1, ""),
@@ -1416,9 +1389,8 @@ async def crypto_qty_input(message: Message, state: FSMContext):
             f"🔢 مقدار وارد شده: {fmt(qty)}")
         return
     titles = {k: v[0] for k, v in CRYPTO_SPECS.items()}
-    fee_qty = 1 if data["kind"] == "trx" else 0  # +1 TRX transfer fee
-    data.update(qty=qty + fee_qty,
-                qty_label=f"{fmt(qty)} واحد" + (" + 1 کارمزد" if fee_qty else ""),
+    data.update(qty=qty,
+                qty_label=f"{fmt(qty)} واحد",
                 title=titles[data["kind"]])
     await state.set_data(data)
     if data["kind"] == "ton_personal":
@@ -1649,7 +1621,7 @@ async def boost_click(call: CallbackQuery, state: FSMContext):
 def topup_kb() -> InlineKeyboardMarkup:
     return ikb([
         [btn("پــرداخـت با ارز دیـجـیــتال", "topup:crypto", style=STYLE_SUCCESS, emoji_key="crypto")],
-        [btn("پــرداخـت ریـالـی", "topup:rial", style=STYLE_SUCCESS)],
+        [btn("💳 کارت به کارت", "topup:c2c", style=STYLE_SUCCESS)],
         [btn("پــرداخـت درگـاهـی", "topup:gateway", style=STYLE_SUCCESS, emoji_key="wallet")],
         [btn("بــرگـشـت", "nav:main")],
     ])
@@ -1665,7 +1637,6 @@ async def show_topup(message: Message, state: FSMContext):
 @router.callback_query(F.data == "topup:rial")
 async def topup_rial(call: CallbackQuery, state: FSMContext):
     user = get_user(call.from_user.id)
-    # Rial gateway button in the original shows a maintenance alert, and the
     # rial flow itself requires a verified phone + approved bank card.
     if not user["verified"] or user["card_status"] != "approved":
         await call.answer()
@@ -1677,7 +1648,6 @@ async def topup_rial(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "topup:gateway")
 async def topup_gateway(call: CallbackQuery, state: FSMContext):
-    # In the original the gateway is under maintenance (alert popup).
     await call.answer(GATEWAY_MAINTENANCE_TEXT, show_alert=True)
 
 
@@ -1707,8 +1677,7 @@ async def topup_crypto_amount(message: Message, state: FSMContext):
         "\n"
         "🔻 ارز پرداختی را انتخاب کنید:",
         reply_markup=ikb([
-            [btn("🔴 ترون (TRX)", "topupcur:trx", style=STYLE_PRIMARY),
-             btn("💎 تون‌کوین (TON)", "topupcur:ton", style=STYLE_PRIMARY)],
+            [btn("💎 تون‌کوین (TON)", "topupcur:ton", style=STYLE_PRIMARY)],
             [btn("بــرگـشـت", "nav:main")],
         ]))
 
@@ -1719,17 +1688,22 @@ async def topup_crypto_invoice(call: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     amount_toman = data.get("topup_amount", 0)
     await state.clear()
-    if cur == "trx":
-        unit, symbol = price("trx_price"), "TRX"
-    else:
-        unit, symbol = price("ton_balance_price"), "TON"
-    crypto_amount = (amount_toman / unit) if unit else 0
+    unit, symbol = price("ton_balance_price"), "TON"
+    if cur != "ton" or not unit or amount_toman <= 0:
+        await call.answer("❌ دوباره از «افزایش موجودی» شروع کنید.", show_alert=True)
+        return
+    crypto_amount = amount_toman / unit
     address = get_setting("wallet_address")
-    memo = str(call.from_user.id)  # per-user memo, as in the original
+    memo = str(call.from_user.id)
     tonkeeper_url = (
         f"https://app.tonkeeper.com/transfer/{address}"
         f"?amount={int(crypto_amount * 1e9)}&text={memo}") if symbol == "TON" else None
-    rows = [[btn("🔍 بررسی پرداخت", "topup:check", style=STYLE_SUCCESS)]]
+    with closing(db()) as conn:
+        tid = conn.execute(
+            "INSERT INTO topups(user_id,amount,ton,status) VALUES(?,?,?,'new')",
+            (call.from_user.id, amount_toman, crypto_amount)).lastrowid
+        conn.commit()
+    rows = [[btn("✅ ارسال کردم", f"tsent:{tid}", style=STYLE_SUCCESS)]]
     if tonkeeper_url:
         rows.append([btn("💎 پرداخت با Tonkeeper", url=tonkeeper_url,
                          style=STYLE_PRIMARY)])
@@ -1745,17 +1719,105 @@ async def topup_crypto_invoice(call: CallbackQuery, state: FSMContext):
         f"🏷 ممو / کامنت (الزامی): <code>{memo}</code>\n"
         "\n"
         "⚠️ حتماً ممو را دقیق وارد کنید؛ بدون ممو شارژ قابل شناسایی نیست.\n"
-        "✅ بعد از واریز، دکمه «بررسی پرداخت» را بزنید.",
+        "✅ اگر تون را ارسال کردید، روی دکمه «ارسال کردم» کلیک کنید.",
         reply_markup=ikb(rows))
 
 
-@router.callback_query(F.data == "topup:check")
-async def topup_check(call: CallbackQuery, state: FSMContext):
-    # TODO(stub): query the chain / payment provider for the deposit here.
-    await call.answer(
-        "⏳ پرداختی با ممو شما یافت نشد!\n"
-        "اگر تازه واریز کرده‌اید، چند دقیقه صبر کنید و دوباره بررسی کنید.",
-        show_alert=True)
+@router.callback_query(F.data.startswith("tsent:"))
+async def topup_sent(call: CallbackQuery, state: FSMContext):
+    tid = int(call.data.split(":")[1])
+    with closing(db()) as conn:
+        done = conn.execute(
+            "UPDATE topups SET status='waiting' WHERE id=? AND user_id=? AND status='new'",
+            (tid, call.from_user.id)).rowcount
+        conn.commit()
+    if not done:
+        await call.answer("این درخواست قبلاً ثبت شده است.", show_alert=True)
+        return
+    await call.answer()
+    await call.message.answer("⏳ درخواست شما برای ادمین ارسال شد. بعد از بررسی خبر می‌دهیم.")
+    row = query("SELECT * FROM topups WHERE id=?", (tid,))[0]
+    for admin_id in ADMIN_IDS:
+        try:
+            await call.bot.send_message(admin_id, topup_text(row), reply_markup=topup_admin_kb(tid))
+        except Exception:
+            log.warning("could not notify admin %s", admin_id)
+
+
+def topup_text(row) -> str:
+    if row["method"] == "c2c":
+        return (f"💰 درخواست شارژ #{row['id']} (کارت به کارت)\n"
+                f"👤 کاربر: <code>{row['user_id']}</code>\n💵 {fmt(row['amount'])} تومان\n"
+                "⚠️ قبل از تایید، واریز را در حساب بانکی بررسی کنید.")
+    return (f"💰 درخواست شارژ #{row['id']}\n👤 کاربر: <code>{row['user_id']}</code>\n"
+            f"💵 {fmt(row['amount'])} تومان\n💎 {row['ton']:.6f} TON\n"
+            f"🏷 ممو: <code>{row['user_id']}</code>\n"
+            "⚠️ قبل از تایید، واریز را در کیف پول بررسی کنید.")
+
+
+@router.callback_query(F.data == "topup:c2c")
+async def c2c_start(call: CallbackQuery, state: FSMContext):
+    if not get_setting("c2c_card").strip():
+        await call.answer("کارت به کارت فعلاً فعال نیست.", show_alert=True)
+        return
+    await call.answer()
+    ensure_user(call.from_user.id, call.from_user.full_name, call.from_user.username)
+    await state.set_state(TopUp.c2c_amount)
+    await call.message.answer("✍️ مبلغ شارژ به تومان را بفرستید (حداقل 10,000):")
+
+
+@router.message(TopUp.c2c_amount, F.text)
+async def c2c_amount(message: Message, state: FSMContext):
+    raw = (message.text or "").strip().replace(",", "")
+    if not raw.isdecimal() or int(raw) < 10000:
+        await message.answer("❌ مبلغ معتبر نیست. حداقل 10,000 تومان.")
+        return
+    await state.clear()
+    with closing(db()) as conn:
+        tid = conn.execute(
+            "INSERT INTO topups(user_id,amount,ton,status,method) VALUES(?,?,0,'new','c2c')",
+            (message.from_user.id, int(raw))).lastrowid
+        conn.commit()
+    await message.answer(
+        f"💳 مبلغ {fmt(int(raw))} تومان را به این کارت واریز کنید:\n"
+        f"<code>{get_setting('c2c_card')}</code>\n👤 {get_setting('c2c_owner')}\n\n"
+        "✅ اگر واریز کردید، روی دکمه «ارسال کردم» کلیک کنید.",
+        reply_markup=ikb([[btn("✅ ارسال کردم", f"tsent:{tid}", style=STYLE_SUCCESS)]]))
+
+
+def topup_admin_kb(tid: int):
+    return ikb([[btn("✅ تایید", f"tadm:ok:{tid}", style=STYLE_SUCCESS),
+                 btn("❌ رد", f"tadm:no:{tid}", style=STYLE_DANGER)]])
+
+
+@router.callback_query(F.data.startswith("tadm:"))
+async def topup_decide(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    _, action, tid = call.data.split(":")
+    status = "approved" if action == "ok" else "rejected"
+    with closing(db()) as conn:
+        done = conn.execute(
+            "UPDATE topups SET status=? WHERE id=? AND status='waiting'",
+            (status, int(tid))).rowcount
+        row = conn.execute("SELECT * FROM topups WHERE id=?", (int(tid),)).fetchone()
+        if done and status == "approved":
+            conn.execute("UPDATE users SET balance=balance+? WHERE id=?",
+                         (row["amount"], row["user_id"]))
+        conn.commit()
+    if not done:
+        await call.answer("این درخواست قبلاً بررسی شده است.", show_alert=True)
+        return
+    await call.answer("ثبت شد.")
+    await call.message.edit_reply_markup(reply_markup=None)
+    await call.message.answer(f"درخواست #{tid}: " + ("✅ تایید شد." if action == "ok" else "❌ رد شد."))
+    try:
+        await call.bot.send_message(
+            row["user_id"],
+            f"✅ کیف پول شما {fmt(row['amount'])} تومان شارژ شد." if action == "ok"
+            else "❌ درخواست شارژ شما تایید نشد. با پشتیبانی تماس بگیرید.")
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1859,8 +1921,19 @@ async def account_card(call: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "acc:card_add")
 async def card_add_start(call: CallbackQuery, state: FSMContext):
     await call.answer()
+    await state.set_state(Account.miu_card)
+    await call.message.answer("🐱 ابتدا شماره کارت میویی خود را ارسال کنید:")
+
+
+@router.message(Account.miu_card, F.text)
+async def miu_card_input(message: Message, state: FSMContext):
+    num = (message.text or "").replace(" ", "")
+    if not num.isdigit() or not 4 <= len(num) <= 20:
+        await message.answer("❌ شماره کارت میویی معتبر نیست. فقط عدد بفرستید یا /cancel بزنید.")
+        return
+    update_user(message.from_user.id, miu_card=num)
     await state.set_state(Account.card_number)
-    await call.message.answer(
+    await message.answer(
         "💳 شماره کارت ۱۶ رقمی خود را ارسال کنید:\n"
         "📌 کارت باید به نام خودتان باشد.")
 
@@ -1917,7 +1990,6 @@ async def account_pending(call: CallbackQuery, state: FSMContext):
 
 # --- Challenges -------------------------------------------------------------
 # Prize maps are approximate, documented from the exploration report:
-# dice roll 2 -> 1,000 Toman was observed; the exploration test account
 # gained 2,500 Toman of discount balance across the dice/bowling tests.
 DICE_PRIZES = {1: 0, 2: 1000, 3: 1500, 4: 2500, 5: 4000, 6: 7500}
 BOWLING_PRIZES = {1: 0, 2: 500, 3: 1000, 4: 1500, 5: 2500, 6: 5000}
@@ -2207,6 +2279,11 @@ def admin_kb() -> InlineKeyboardMarkup:
          btn("🎟 کدهای تخفیف", "adm:codes", style=STYLE_PRIMARY)],
         [btn("👥 کاربران", "adm:users", style=STYLE_PRIMARY),
          btn("💰 تنظیم موجودی کاربر", "adm:adjust", style=STYLE_PRIMARY)],
+        [btn("➕ افزودن دسته‌بندی", "adm:addcat", style=STYLE_SUCCESS),
+         btn("➕ افزودن محصول", "adm:addprod", style=STYLE_SUCCESS)],
+        [btn("🔁 روشن/خاموش محصول", "adm:prodsw", style=STYLE_PRIMARY),
+         btn("📂 روشن/خاموش دسته", "adm:toggle", style=STYLE_PRIMARY)],
+        [btn("🗑 حذف دسته / محصول", "adm:del", style=STYLE_DANGER)],
         [btn("📣 ارسال همگانی", "adm:broadcast", style=STYLE_SUCCESS)],
         [btn("🔙 خروج", "nav:main")],
     ])
@@ -2257,7 +2334,10 @@ async def admin_pending(call: CallbackQuery, state: FSMContext):
             "SELECT * FROM orders WHERE status IN ('pending','paid')"
             " ORDER BY id DESC LIMIT 10").fetchall()
     await call.answer()
-    if not rows:
+    waiting = query("SELECT * FROM topups WHERE status='waiting' ORDER BY id LIMIT 10")
+    for t in waiting:
+        await call.message.answer(topup_text(t), reply_markup=topup_admin_kb(t["id"]))
+    if not rows and not waiting:
         await call.message.answer("⏳ سفارش در انتظاری وجود ندارد.",
                                   reply_markup=admin_kb())
         return
@@ -2326,6 +2406,9 @@ async def admin_reject(call: CallbackQuery, state: FSMContext):
 
 
 SETTING_LABELS = [
+    ("c2c_card", "💳 شماره کارت دریافت وجه"),
+    ("c2c_owner", "👤 نام صاحب کارت"),
+    ("miu_price_per_mil", "🐱 میو پوینت — قیمت هر ۱ میل (تومان)"),
     ("price_per_star", "⭐️ قیمت هر استارز (تومان)"),
     ("premium_3", "💎 پرمیوم ۳ ماهه"),
     ("premium_6", "💎 پرمیوم ۶ ماهه"),
@@ -2333,7 +2416,6 @@ SETTING_LABELS = [
     ("ton_wallet_activation", "💎 فعال‌سازی کیف پول تون (ثابت)"),
     ("ton_personal_price", "💎 تون — کیف پول شخصی (هر واحد)"),
     ("ton_balance_price", "💎 تون — موجودی تون (هر واحد)"),
-    ("trx_price", "🔴 ترون (هر واحد)"),
     ("dogs_price", "🐶 داگز (هر واحد)"),
     ("usdt_price", "💵 تتر (هر واحد)"),
     ("wallet_address", "👛 آدرس کیف پول شارژ"),
@@ -2563,6 +2645,309 @@ async def admin_broadcast_send(call: CallbackQuery, state: FSMContext):
 # Fallback: unknown text while idle
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Custom categories / products / Miu points
+# ---------------------------------------------------------------------------
+
+class Catalog(StatesGroup):
+    cat_title = State()
+    cat_color = State()
+    prod_title = State()
+    prod_price = State()
+    prod_color = State()
+    recipient = State()
+    miu_qty = State()
+    miu_card = State()
+
+
+def query(sql, args=()):
+    with closing(db()) as conn:
+        rows = conn.execute(sql, args).fetchall()
+        conn.commit()
+    return rows
+
+
+def category_rows():
+    return [[btn(c["title"], f"cat:{c['id']}", style=c["color"])]
+            for c in query("SELECT * FROM categories WHERE active=1 ORDER BY id")]
+
+
+def color_kb():
+    return ikb([[btn("سبز", "color:success", style=STYLE_SUCCESS),
+                 btn("آبی", "color:primary", style=STYLE_PRIMARY),
+                 btn("قرمز", "color:danger", style=STYLE_DANGER)]])
+
+
+def clean(text):
+    return (text or "").strip().replace("<", "").replace(">", "").replace("&", "و")[:40]
+
+
+@router.callback_query(F.data == "adm:addcat")
+async def add_cat(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    await state.clear()
+    await state.set_state(Catalog.cat_title)
+    await call.message.answer("✍️ نام دسته‌بندی را بفرستید:")
+
+
+@router.message(Catalog.cat_title, F.text)
+async def cat_title(message: Message, state: FSMContext):
+    await state.update_data(title=clean(message.text))
+    await state.set_state(Catalog.cat_color)
+    await message.answer("🎨 رنگ دکمه را انتخاب کنید:", reply_markup=color_kb())
+
+
+@router.callback_query(Catalog.cat_color, F.data.startswith("color:"))
+async def cat_color(call: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    query("INSERT INTO categories(title,color) VALUES(?,?)",
+          (data["title"], call.data.split(":")[1]))
+    await call.answer()
+    await call.message.answer("✅ دسته‌بندی اضافه شد.", reply_markup=admin_kb())
+
+
+@router.callback_query(F.data == "adm:addprod")
+async def add_prod(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    await state.clear()
+    cats = query("SELECT * FROM categories ORDER BY id")
+    if not cats:
+        await call.message.answer("ابتدا یک دسته‌بندی اضافه کنید.", reply_markup=admin_kb())
+        return
+    await call.message.answer("📂 دسته محصول را انتخاب کنید:", reply_markup=ikb(
+        [[btn(c["title"], f"pcat:{c['id']}", style=c["color"])] for c in cats]))
+
+
+@router.callback_query(F.data.startswith("pcat:"))
+async def prod_cat(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    await state.set_data({"cat": int(call.data.split(":")[1])})
+    await state.set_state(Catalog.prod_title)
+    await call.message.answer("✍️ نام محصول را بفرستید:")
+
+
+@router.message(Catalog.prod_title, F.text)
+async def prod_title(message: Message, state: FSMContext):
+    await state.update_data(title=clean(message.text))
+    await state.set_state(Catalog.prod_price)
+    await message.answer("💵 قیمت به تومان (فقط عدد):")
+
+
+@router.message(Catalog.prod_price, F.text)
+async def prod_price(message: Message, state: FSMContext):
+    raw = (message.text or "").replace(",", "").strip()
+    if not raw.isdecimal() or int(raw) <= 0:
+        await message.answer("❌ فقط عدد بزرگ‌تر از صفر بفرستید.")
+        return
+    await state.update_data(price=int(raw))
+    await state.set_state(Catalog.prod_color)
+    await message.answer("🎨 رنگ دکمه را انتخاب کنید:", reply_markup=color_kb())
+
+
+@router.callback_query(Catalog.prod_color, F.data.startswith("color:"))
+async def prod_color(call: CallbackQuery, state: FSMContext):
+    d = await state.get_data()
+    await state.clear()
+    query("INSERT INTO products(cat_id,title,price,color) VALUES(?,?,?,?)",
+          (d["cat"], d["title"], d["price"], call.data.split(":")[1]))
+    await call.answer()
+    await call.message.answer("✅ محصول اضافه شد.", reply_markup=admin_kb())
+
+
+def toggle_kb():
+    rows = [[btn(f"{'✅' if r['active'] else '⛔️'} {r['title']}", f"tog:c:{r['id']}")]
+            for r in query("SELECT * FROM categories")]
+    rows.append([btn("بــرگـشـت", "adm:home")])
+    return ikb(rows)
+
+
+BUILTIN_PRODUCTS = {
+    "shop:stars": "استارز", "prem:3": "پرمیوم ۳ ماهه", "prem:6": "پرمیوم ۶ ماهه",
+    "prem:12": "پرمیوم ۱ ساله", "crypto:ton_wallet": "فعالسازی ولت",
+    "crypto:ton_personal": "تون به ولت شخصی", "crypto:ton_balance": "تون بالانس",
+    "crypto:dogs": "داگز", "crypto:usdt": "تتر", "shop:gifts": "گیفت",
+    "shop:reactions": "ریاکشن", "miu:start": "میو پوینت",
+}
+
+
+def product_switch_kb():
+    rows = [[btn(f"{'⛔️' if get_setting('off:' + key) == '1' else '✅'} {title}",
+                 f"psw:{key}")] for key, title in BUILTIN_PRODUCTS.items()]
+    rows += [[btn(f"{'✅' if r['active'] else '⛔️'} {r['title']}", f"tog:p:{r['id']}")]
+             for r in query("SELECT * FROM products")]
+    rows.append([btn("بــرگـشـت", "adm:home")])
+    return ikb(rows)
+
+
+@router.callback_query.outer_middleware()
+async def block_disabled(handler, call, data):
+    if call.data in BUILTIN_PRODUCTS and get_setting("off:" + call.data) == "1":
+        await call.answer("این محصول فعلاً غیرفعال است.", show_alert=True)
+        return
+    return await handler(call, data)
+
+
+@router.callback_query(F.data == "adm:prodsw")
+async def product_switch_menu(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    await call.message.answer("✅ روشن | ⛔️ خاموش — روی محصول بزنید:",
+                              reply_markup=product_switch_kb())
+
+
+@router.callback_query(F.data.startswith("psw:"))
+async def product_switch(call: CallbackQuery, state: FSMContext):
+    key = call.data[4:]
+    if not is_admin(call.from_user.id) or key not in BUILTIN_PRODUCTS:
+        return
+    set_setting("off:" + key, "0" if get_setting("off:" + key) == "1" else "1")
+    await call.answer("تغییر کرد.")
+    await call.message.edit_reply_markup(reply_markup=product_switch_kb())
+
+
+@router.callback_query(F.data == "adm:toggle")
+async def toggle_menu(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    await call.message.answer("✅ فعال | ⛔️ غیرفعال — برای تغییر بزنید:", reply_markup=toggle_kb())
+
+
+@router.callback_query(F.data.startswith("tog:"))
+async def toggle_item(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    _, key, item = call.data.split(":")
+    table = "categories" if key == "c" else "products"
+    query(f"UPDATE {table} SET active=1-active WHERE id=?", (int(item),))
+    await call.answer("تغییر کرد.")
+    await call.message.edit_reply_markup(
+        reply_markup=toggle_kb() if key == "c" else product_switch_kb())
+
+
+@router.callback_query(F.data == "adm:del")
+async def delete_menu(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    await call.answer()
+    rows = [[btn(f"🗑 دسته: {c['title']}", f"delc:{c['id']}", style=STYLE_DANGER)]
+            for c in query("SELECT * FROM categories")]
+    rows += [[btn(f"🗑 محصول: {p['title']}", f"delp:{p['id']}")]
+             for p in query("SELECT * FROM products")]
+    rows.append([btn("بــرگـشـت", "adm:home")])
+    await call.message.answer("برای حذف روی مورد بزنید:", reply_markup=ikb(rows))
+
+
+@router.callback_query(F.data.startswith("delc:") | F.data.startswith("delp:"))
+async def delete_item(call: CallbackQuery, state: FSMContext):
+    if not is_admin(call.from_user.id):
+        return
+    kind, item = call.data.split(":")
+    if kind == "delc":
+        query("DELETE FROM products WHERE cat_id=?", (int(item),))
+        query("DELETE FROM categories WHERE id=?", (int(item),))
+    else:
+        query("DELETE FROM products WHERE id=?", (int(item),))
+    await call.answer("✅ حذف شد.")
+    await call.message.answer("✅ حذف شد.", reply_markup=admin_kb())
+
+
+@router.callback_query(F.data.startswith("cat:"))
+async def show_category(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await call.answer()
+    items = query("SELECT p.* FROM products p JOIN categories c ON c.id=p.cat_id"
+                  " WHERE p.cat_id=? AND p.active=1 AND c.active=1", (int(call.data[4:]),))
+    rows = [[btn(f"{p['title']} — {fmt(p['price'])} تومان", f"prod:{p['id']}",
+                 style=p["color"])] for p in items]
+    rows.append([btn("بــرگـشـت", "nav:shop")])
+    await call.message.answer(
+        "محصول را انتخاب کنید:" if items else "هنوز محصولی در این دسته نیست.",
+        reply_markup=ikb(rows))
+
+
+@router.callback_query(F.data.startswith("prod:"))
+async def pick_product(call: CallbackQuery, state: FSMContext):
+    await call.answer()
+    found = query("SELECT p.* FROM products p JOIN categories c ON c.id=p.cat_id"
+                  " WHERE p.id=? AND p.active=1 AND c.active=1", (int(call.data[5:]),))
+    if not found:
+        return
+    ensure_user(call.from_user.id, call.from_user.full_name, call.from_user.username)
+    await state.set_data({"title": found[0]["title"], "price": found[0]["price"]})
+    await state.set_state(Catalog.recipient)
+    await call.message.answer("🔗 آیدی دریافت‌کننده را بفرستید (مثلاً @username):")
+
+
+@router.message(Catalog.recipient, F.text)
+async def product_recipient(message: Message, state: FSMContext):
+    d = await state.get_data()
+    await open_invoice(message, state, kind="custom", title=d["title"], qty=1,
+                       gross=d["price"], recipient=clean(message.text))
+
+
+@router.callback_query(F.data == "miu:start")
+async def miu_start(call: CallbackQuery, state: FSMContext):
+    await state.clear()
+    if price("miu_price_per_mil") <= 0:
+        await call.answer("خرید میو پوینت فعلاً فعال نیست.", show_alert=True)
+        return
+    await call.answer()
+    ensure_user(call.from_user.id, call.from_user.full_name, call.from_user.username)
+    await state.set_state(Catalog.miu_qty)
+    await call.message.answer(
+        f"🐱 قیمت هر ۱ میل: {fmt(price('miu_price_per_mil'))} تومان\n"
+        "مقدار دلخواه را از ۱ تا ۱۰۰۰ میل بفرستید:")
+
+
+@router.message(Catalog.miu_qty, F.text)
+async def miu_qty(message: Message, state: FSMContext):
+    raw = (message.text or "").strip()
+    if not raw.isdecimal() or not 1 <= int(raw) <= 1000:
+        await message.answer("❌ یک عدد از ۱ تا ۱۰۰۰ بفرستید.")
+        return
+    await state.update_data(qty=int(raw))
+    await state.set_state(Catalog.miu_card)
+    await message.answer("💳 شماره کارت میویی دریافت‌کننده را بفرستید:")
+
+
+@router.message(Catalog.miu_card, F.text)
+async def miu_recipient(message: Message, state: FSMContext):
+    num = (message.text or "").replace(" ", "")
+    if not num.isdigit() or not 4 <= len(num) <= 20:
+        await message.answer("❌ شماره کارت میویی معتبر نیست.")
+        return
+    qty = (await state.get_data())["qty"]
+    await open_invoice(message, state, kind="miu", title="میو پوینت", qty=qty,
+                       qty_label=f"{qty} میل",
+                       gross=int(qty * price("miu_price_per_mil")),
+                       recipient=num, extra=f"{qty} mil")
+
+
+async def manual_order(call: CallbackQuery, code: str, data: dict):
+    """Miu points and custom products wait for an admin to deliver them."""
+    await call.message.answer(
+        f"✅ سفارش ثبت شد و در انتظار تحویل توسط ادمین است.\n🔎 کد رهگیری: <code>{code}</code>",
+        reply_markup=main_reply_kb())
+    for admin_id in ADMIN_IDS:
+        try:
+            await call.bot.send_message(
+                admin_id,
+                f"🧾 سفارش جدید در انتظار: <code>{code}</code>\n📦 {data['title']} "
+                f"{data.get('qty_label', '')}\n👤 گیرنده: {data.get('recipient')}\n"
+                "برای تایید: /admin ← سفارش‌های در انتظار")
+        except Exception:
+            pass
+
+
 @router.message(StateFilter(None), F.text)
 async def fallback_text(message: Message, state: FSMContext):
     if not await require_member(message, state):
@@ -2587,7 +2972,7 @@ async def main() -> None:
     bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode=ParseMode.HTML))
     global BOT_USERNAME
     me = await bot.get_me()
-    BOT_USERNAME = me.username or "Starzify_Bot"
+    BOT_USERNAME = me.username or ""
     dp = Dispatcher()
     dp.include_router(router)
     log.info("Starting replica as @%s (admins: %s)", BOT_USERNAME, ADMIN_IDS)
